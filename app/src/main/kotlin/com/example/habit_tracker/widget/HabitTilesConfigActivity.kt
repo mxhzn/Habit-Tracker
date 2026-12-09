@@ -103,7 +103,7 @@ class HabitTilesConfigActivity : ComponentActivity() {
                     title = "Habit Tiles Widget",
                     subtitle = "Choose habits shown on your home screen",
                     scrollOffset = listState.titleScrollOffset(),
-                    navigationIcon = { IrisBackButton { finish() } },
+                    navigationIcon = { IrisBackButton(onClick = { finish() }) },
                 ) { padding ->
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
