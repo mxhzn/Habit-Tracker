@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -32,13 +33,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.habit_tracker.data.AppSettingsState
 import com.example.habit_tracker.data.BgTypePref
+import com.example.habit_tracker.data.HabitItem
 import com.example.habit_tracker.data.ThemeModePref
 import dev.irisui.buttons.IrisPrimaryButton
 import dev.irisui.buttons.IrisSecondaryButton
+import dev.irisui.buttons.IrisTextButton
 import dev.irisui.content.IrisCard
-import dev.irisui.content.IrisGroupedList
-import dev.irisui.content.IrisListIcon
-import dev.irisui.content.IrisListItem
 import dev.irisui.content.IrisSectionHeader
 import dev.irisui.core.IrisIcon
 import dev.irisui.core.IrisIcons
@@ -70,90 +70,6 @@ private val BG_SWATCHES = listOf(
     Color(0xFF0E1713),
     Color(0xFF1A1410),
 )
-
-@Composable
-fun SettingsTab(
-    settings: AppSettingsState,
-    contentPadding: PaddingValues,
-    onOpenProfile: () -> Unit,
-    onOpenAppearance: () -> Unit,
-    onOpenData: () -> Unit,
-) {
-    val colors = IrisTheme.colors
-    val avatarBmp = rememberFileBitmap(settings.userAvatar)
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            top = contentPadding.calculateTopPadding() + 14.dp,
-            bottom = contentPadding.calculateBottomPadding() + 24.dp,
-            start = 16.dp,
-            end = 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            IrisText("Settings", style = IrisTheme.typography.largeTitle)
-            Spacer(Modifier.height(4.dp))
-        }
-
-        item {
-            IrisGroupedList {
-                item {
-                    IrisListItem(
-                        headline = settings.userName.ifBlank { "Offline Profile" },
-                        supporting = "Tap to set name & profile photo",
-                        leading = {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.surfaceVariant),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (avatarBmp != null) {
-                                    Image(
-                                        bitmap = avatarBmp,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                                    )
-                                } else {
-                                    IrisIcon(IrisIcons.Person, contentDescription = null, tint = colors.accent)
-                                }
-                            }
-                        },
-                        showChevron = true,
-                        onClick = onOpenProfile,
-                    )
-                }
-            }
-        }
-
-        item {
-            IrisGroupedList(dividerStart = 56.dp) {
-                item {
-                    IrisListItem(
-                        headline = "Theme & Appearance",
-                        supporting = "Dark/Light mode, accent wheel & wallpaper",
-                        leading = { IrisListIcon(AppIcons.Palette, colors.accent) },
-                        showChevron = true,
-                        onClick = onOpenAppearance,
-                    )
-                }
-                item {
-                    IrisListItem(
-                        headline = "Backup & Data",
-                        supporting = "CSV export/import & reset local data",
-                        leading = { IrisListIcon(AppIcons.Database, colors.accent) },
-                        showChevron = true,
-                        onClick = onOpenData,
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun ProfileSettingsPage(
@@ -427,10 +343,93 @@ fun AppearanceSettingsPage(
 }
 
 @Composable
+fun ArchivedHabitsPage(
+    archivedHabits: List<HabitItem>,
+    onUnarchive: (HabitItem) -> Unit,
+    onDelete: (HabitItem) -> Unit,
+    onBack: () -> Unit,
+) {
+    val colors = IrisTheme.colors
+    val listState = rememberLazyListState()
+    var pendingDelete by remember { mutableStateOf<HabitItem?>(null) }
+
+    IrisLargeTitleScaffold(
+        title = "Archived Habits",
+        subtitle = if (archivedHabits.isEmpty()) "No archived habits" else "${archivedHabits.size} archived",
+        scrollOffset = listState.titleScrollOffset(),
+        modifier = Modifier.background(if (colors.isDark) Color.Black else Color(0xFFF0F1F2)),
+        navigationIcon = { IrisBackButton(onBack) },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = padding,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item { LargeTitle() }
+            if (archivedHabits.isEmpty()) {
+                item {
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        IrisCard(Modifier.fillMaxWidth()) {
+                            IrisText(
+                                "Habits you archive from the Edit Habit sheet will show up here so you can restore them anytime.",
+                                style = IrisTheme.typography.bodySmall,
+                                color = colors.contentSecondary,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(archivedHabits, key = { it.id }) { habit ->
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        IrisCard(Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    IrisText(habit.title, style = IrisTheme.typography.headline)
+                                    IrisText(
+                                        "Best streak: ${habit.bestStreak}d",
+                                        style = IrisTheme.typography.bodySmall,
+                                        color = colors.contentSecondary,
+                                    )
+                                }
+                                IrisTextButton("Restore", onClick = { onUnarchive(habit) })
+                                IrisTextButton(
+                                    text = "Delete",
+                                    color = colors.destructive,
+                                    onClick = { pendingDelete = habit },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+
+    IrisDialog(
+        visible = pendingDelete != null,
+        onDismissRequest = { pendingDelete = null },
+        title = "Delete Habit?",
+        message = pendingDelete?.let { "Remove \"${it.title}\" and its streak history permanently?" },
+        confirmText = "Delete",
+        destructive = true,
+        onConfirm = {
+            val target = pendingDelete ?: return@IrisDialog
+            pendingDelete = null
+            onDelete(target)
+        },
+    )
+}
+
+@Composable
 fun DataManagementPage(
     statusMessage: String?,
     onExportCsv: () -> Unit,
-    onImportCsv: () -> Unit,
+    onImportBackup: () -> Unit,
     onClearAllData: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -439,7 +438,7 @@ fun DataManagementPage(
     var confirmErase by remember { mutableStateOf(false) }
 
     IrisLargeTitleScaffold(
-        title = "Backup & Data",
+        title = "CSV & Storage",
         scrollOffset = listState.titleScrollOffset(),
         modifier = Modifier.background(if (colors.isDark) Color.Black else Color(0xFFF0F1F2)),
         navigationIcon = { IrisBackButton(onBack) },
@@ -473,10 +472,10 @@ fun DataManagementPage(
                                 onClick = onExportCsv,
                             )
                             IrisSecondaryButton(
-                                text = "Import CSV",
+                                text = "Import File",
                                 leadingIcon = AppIcons.Download,
                                 modifier = Modifier.weight(1f),
-                                onClick = onImportCsv,
+                                onClick = onImportBackup,
                             )
                         }
                         if (!statusMessage.isNullOrBlank()) {

@@ -13,6 +13,10 @@ data class HabitEntity(
     val createdAt: String = "",
     @ColumnInfo(name = "reminder_time")
     val reminderTime: String = "",
+    @ColumnInfo(name = "sort_order")
+    val sortOrder: Int = 0,
+    @ColumnInfo(name = "is_archived")
+    val isArchived: Boolean = false,
 )
 
 @Entity(

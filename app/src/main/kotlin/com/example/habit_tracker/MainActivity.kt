@@ -39,22 +39,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.habit_tracker.data.AppSettingsState
+import com.example.habit_tracker.data.BackupSerializer
 import com.example.habit_tracker.data.BgTypePref
+import com.example.habit_tracker.data.CloudBackupState
 import com.example.habit_tracker.data.HabitDatabase
 import com.example.habit_tracker.data.HabitEntity
 import com.example.habit_tracker.data.HabitItem
 import com.example.habit_tracker.data.HabitStats
+import com.example.habit_tracker.data.LocalStubCloudBackupRepository
 import com.example.habit_tracker.data.LogEntity
 import com.example.habit_tracker.data.PrefsStore
 import com.example.habit_tracker.data.ThemeModePref
 import com.example.habit_tracker.notifications.HabitReminderScheduler
 import com.example.habit_tracker.ui.AppIcons
 import com.example.habit_tracker.ui.AppearanceSettingsPage
+import com.example.habit_tracker.ui.ArchivedHabitsPage
 import com.example.habit_tracker.ui.BackgroundLayer
 import com.example.habit_tracker.ui.DataManagementPage
 import com.example.habit_tracker.ui.HabitEditorSheet
 import com.example.habit_tracker.ui.ProfileSettingsPage
-import com.example.habit_tracker.ui.SettingsTab
+import com.example.habit_tracker.ui.SettingsScreen
 import com.example.habit_tracker.ui.SummaryTab
 import com.example.habit_tracker.ui.TodayTab
 import com.example.habit_tracker.ui.WelcomeOverlay
@@ -67,7 +71,6 @@ import dev.irisui.navigation.IrisPageHost
 import dev.irisui.navigation.IrisScaffold
 import dev.irisui.navigation.NavItem
 import dev.irisui.navigation.rememberPageStack
-import dev.irisui.popups.IrisDialog
 import dev.irisui.ui.IrisApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -79,16 +82,17 @@ private sealed interface AppRoute {
     data object Home : AppRoute
     data object Profile : AppRoute
     data object Appearance : AppRoute
+    data object ArchivedHabits : AppRoute
     data object Data : AppRoute
 }
 
 class MainActivity : ComponentActivity() {
     private var openTodaySignal by mutableIntStateOf(0)
-    private var initialPage by mutableIntStateOf(0)
+    private var forceOpenToday by mutableStateOf(false)
 
     private var pendingImageTargetName: String = "avatar"
     private var onImageCopied: ((String) -> Unit)? = null
-    private var onCsvUriPicked: ((Uri) -> Unit)? = null
+    private var onBackupUriPicked: ((Uri) -> Unit)? = null
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -102,13 +106,13 @@ class MainActivity : ComponentActivity() {
         onImageCopied = null
     }
 
-    private val openCsvLauncher = registerForActivityResult(
+    private val openBackupLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            onCsvUriPicked?.invoke(uri)
+            onBackupUriPicked?.invoke(uri)
         }
-        onCsvUriPicked = null
+        onBackupUriPicked = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,19 +121,21 @@ class MainActivity : ComponentActivity() {
         HabitReminderScheduler.ensureChannel(this)
         requestNotificationPermissionIfNeeded()
 
-        if (shouldOpenToday(intent)) {
-            initialPage = 1
-        }
+        forceOpenToday = shouldOpenToday(intent)
 
         val db = HabitDatabase.getInstance(this)
         val prefs = PrefsStore(this)
 
         setContent {
+            val initialSettings = remember { prefs.load() }
+            val startPage = if (forceOpenToday) 1 else initialSettings.defaultStartupTab.pageIndex
+
             HabitTrackerRoot(
                 context = this,
                 db = db,
                 prefs = prefs,
-                initialPage = initialPage,
+                initialSettings = initialSettings,
+                initialPage = startPage,
                 openTodaySignal = openTodaySignal,
                 onPickImage = { filePrefix, callback ->
                     pendingImageTargetName = filePrefix
@@ -138,9 +144,17 @@ class MainActivity : ComponentActivity() {
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                     )
                 },
-                onPickCsv = { callback ->
-                    onCsvUriPicked = callback
-                    openCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/*", "*/*"))
+                onPickBackupFile = { callback ->
+                    onBackupUriPicked = callback
+                    openBackupLauncher.launch(
+                        arrayOf(
+                            "application/json",
+                            "text/csv",
+                            "text/comma-separated-values",
+                            "text/*",
+                            "*/*",
+                        ),
+                    )
                 },
             )
         }
@@ -190,24 +204,32 @@ private fun HabitTrackerRoot(
     context: Context,
     db: HabitDatabase,
     prefs: PrefsStore,
+    initialSettings: AppSettingsState,
     initialPage: Int,
     openTodaySignal: Int,
     onPickImage: (String, (String) -> Unit) -> Unit,
-    onPickCsv: ((Uri) -> Unit) -> Unit,
+    onPickBackupFile: ((Uri) -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val dao = remember(db) { db.habitDao() }
-    var settings by remember { mutableStateOf(prefs.load()) }
+    val cloudRepo = remember(context) { LocalStubCloudBackupRepository(context) }
+
+    var settings by remember { mutableStateOf(initialSettings) }
+    var cloudState by remember { mutableStateOf(CloudBackupState()) }
+    var cloudMessage by remember { mutableStateOf<String?>(null) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var editorVisible by remember { mutableStateOf(false) }
     var editingHabit by remember { mutableStateOf<HabitItem?>(null) }
-    var habitToDelete by remember { mutableStateOf<HabitItem?>(null) }
     var dataStatus by remember { mutableStateOf<String?>(null) }
 
-    val habitEntities by dao.observeHabits().collectAsState(initial = emptyList())
+    LaunchedEffect(Unit) {
+        cloudState = cloudRepo.getState()
+    }
+
+    val activeEntities by dao.observeActiveHabits().collectAsState(initial = emptyList())
+    val archivedEntities by dao.observeArchivedHabits().collectAsState(initial = emptyList())
     val logEntities by dao.observeLogs().collectAsState(initial = emptyList())
 
-    // Refresh Room invalidation tracker on resume and when widget/notification receiver modifies SQLite directly.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, db, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -233,11 +255,14 @@ private fun HabitTrackerRoot(
     }
 
     val logsByHabit = remember(logEntities) { HabitStats.logsByHabitMap(logEntities) }
-    val selectedItems = remember(habitEntities, logsByHabit, selectedDate) {
-        HabitStats.buildHabitItems(habitEntities, logsByHabit, selectedDate)
+    val selectedItems = remember(activeEntities, logsByHabit, selectedDate) {
+        HabitStats.buildHabitItems(activeEntities, logsByHabit, selectedDate)
     }
-    val todayItems = remember(habitEntities, logsByHabit) {
-        HabitStats.buildHabitItems(habitEntities, logsByHabit, LocalDate.now())
+    val todayItems = remember(activeEntities, logsByHabit) {
+        HabitStats.buildHabitItems(activeEntities, logsByHabit, LocalDate.now())
+    }
+    val archivedItems = remember(archivedEntities, logsByHabit) {
+        HabitStats.buildHabitItems(archivedEntities, logsByHabit, LocalDate.now())
     }
 
     val systemDark = isSystemInDarkTheme()
@@ -267,6 +292,72 @@ private fun HabitTrackerRoot(
         },
         accentText = accent,
     )
+
+    fun updateSettings(next: AppSettingsState) {
+        settings = next
+        prefs.saveAll(next)
+    }
+
+    fun shareFile(file: File, mimeType: String, chooserTitle: String) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, chooserTitle))
+    }
+
+    fun triggerImportBackup() {
+        onPickBackupFile { uri ->
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    val content = context.contentResolver
+                        .openInputStream(uri)
+                        ?.bufferedReader()
+                        ?.readText()
+                        .orEmpty()
+                    val trimmed = content.trimStart()
+                    if (trimmed.startsWith("{")) {
+                        val importedLogs = runCatching { BackupSerializer.importJson(content, dao) }
+                            .getOrDefault(0)
+                        "Imported $importedLogs JSON completion records"
+                    } else {
+                        val rows = HabitStats.parseCsvImport(content)
+                        val existing = dao.getAllHabits()
+                        val idByTitle = existing.associate { it.title.lowercase() to it.id }.toMutableMap()
+                        var logsAdded = 0
+                        val todayStr = HabitStats.dateKey(LocalDate.now())
+                        for (row in rows) {
+                            val key = row.title.lowercase()
+                            var habitId = idByTitle[key]
+                            if (habitId == null) {
+                                val created = row.createdAt.ifBlank { todayStr }
+                                val minOrder = dao.getMinSortOrder() ?: 0
+                                habitId = dao.insertHabit(
+                                    HabitEntity(
+                                        title = row.title,
+                                        createdAt = created,
+                                        reminderTime = "",
+                                        sortOrder = minOrder - 1,
+                                    ),
+                                ).toInt()
+                                idByTitle[key] = habitId
+                            }
+                            if (row.logDate.isNotBlank()) {
+                                dao.insertLog(LogEntity(habitId = habitId, date = row.logDate))
+                                logsAdded++
+                            }
+                        }
+                        "Imported $logsAdded CSV completion records"
+                    }
+                }
+                dataStatus = msg
+                cloudMessage = msg
+                HabitWidgetProvider.refreshAll(context)
+            }
+        }
+    }
 
     IrisApp(darkTheme = isDark, colors = customColors) {
         val stack = rememberPageStack<AppRoute>(AppRoute.Home)
@@ -330,6 +421,7 @@ private fun HabitTrackerRoot(
                                     1 -> TodayTab(
                                         userName = settings.userName,
                                         selectedDate = selectedDate,
+                                        firstDayOfWeek = settings.firstDayOfWeek,
                                         habits = selectedItems,
                                         logsByHabit = logsByHabit,
                                         contentPadding = padding,
@@ -351,19 +443,118 @@ private fun HabitTrackerRoot(
                                             editingHabit = habit
                                             editorVisible = true
                                         },
-                                        onDeleteHabit = { habit ->
-                                            habitToDelete = habit
+                                        onMoveHabit = { fromIndex, toIndex ->
+                                            if (fromIndex in selectedItems.indices && toIndex in selectedItems.indices && fromIndex != toIndex) {
+                                                val reordered = selectedItems.toMutableList()
+                                                val moved = reordered.removeAt(fromIndex)
+                                                reordered.add(toIndex, moved)
+                                                val orderedIds = reordered.map { it.id }
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        dao.updateSortOrders(orderedIds)
+                                                    }
+                                                    HabitWidgetProvider.refreshAll(context)
+                                                }
+                                            }
                                         },
                                     )
 
-                                    else -> SettingsTab(
+                                    else -> SettingsScreen(
                                         settings = settings,
+                                        archivedCount = archivedItems.size,
+                                        cloudState = cloudState,
+                                        cloudMessage = cloudMessage,
                                         contentPadding = padding,
-                                        onOpenProfile = { stack.push(AppRoute.Profile) },
                                         onOpenAppearance = { stack.push(AppRoute.Appearance) },
-                                        onOpenData = {
+                                        onOpenProfile = { stack.push(AppRoute.Profile) },
+                                        onChangeFirstDayOfWeek = { firstDay ->
+                                            updateSettings(settings.copy(firstDayOfWeek = firstDay))
+                                        },
+                                        onChangeDefaultStartupTab = { tab ->
+                                            updateSettings(settings.copy(defaultStartupTab = tab))
+                                        },
+                                        onOpenArchivedHabits = { stack.push(AppRoute.ArchivedHabits) },
+                                        onToggleGlobalReminder = { enabled ->
+                                            updateSettings(settings.copy(globalReminderEnabled = enabled))
+                                            if (enabled) {
+                                                HabitReminderScheduler.scheduleGlobalReminder(
+                                                    context,
+                                                    settings.globalReminderTime,
+                                                )
+                                            } else {
+                                                HabitReminderScheduler.cancelGlobalReminder(context)
+                                            }
+                                        },
+                                        onChangeGlobalReminderTime = { hhmm ->
+                                            updateSettings(settings.copy(globalReminderTime = hhmm))
+                                            if (settings.globalReminderEnabled) {
+                                                HabitReminderScheduler.scheduleGlobalReminder(context, hhmm)
+                                            }
+                                        },
+                                        onToggleSkipIfCompleted = { skip ->
+                                            updateSettings(settings.copy(skipReminderIfCompleted = skip))
+                                        },
+                                        onToggleCloudSignIn = {
+                                            scope.launch {
+                                                cloudState = cloudRepo.toggleSignIn()
+                                                cloudMessage = null
+                                            }
+                                        },
+                                        onToggleAutoBackup = { enabled ->
+                                            scope.launch {
+                                                cloudState = cloudRepo.setAutoBackup(enabled)
+                                            }
+                                        },
+                                        onChangeBackupFrequency = { freq ->
+                                            scope.launch {
+                                                cloudState = cloudRepo.setFrequency(freq)
+                                            }
+                                        },
+                                        onCloudBackupNow = {
+                                            scope.launch {
+                                                val res = cloudRepo.backupNow(dao)
+                                                cloudState = res.state
+                                                cloudMessage = res.message
+                                            }
+                                        },
+                                        onCloudRestoreFromDrive = {
+                                            scope.launch {
+                                                val res = cloudRepo.restoreFromDrive(dao)
+                                                cloudState = res.state
+                                                cloudMessage = res.message
+                                                HabitWidgetProvider.refreshAll(context)
+                                            }
+                                        },
+                                        onExportJson = {
+                                            scope.launch {
+                                                val file = withContext(Dispatchers.IO) {
+                                                    val habits = dao.getAllHabits()
+                                                    val logs = dao.getAllLogs()
+                                                    val json = BackupSerializer.encodeJson(habits, logs)
+                                                    val fileName = "habit_tracker_backup_${HabitStats.dateKey(LocalDate.now())}.json"
+                                                    File(context.cacheDir, fileName).apply { writeText(json) }
+                                                }
+                                                shareFile(file, "application/json", "Export Habits JSON")
+                                            }
+                                        },
+                                        onImportBackup = { triggerImportBackup() },
+                                        onOpenDataDetails = {
                                             dataStatus = null
                                             stack.push(AppRoute.Data)
+                                        },
+                                        onResetAllData = {
+                                            scope.launch {
+                                                val habits = withContext(Dispatchers.IO) { dao.getAllHabits() }
+                                                for (h in habits) {
+                                                    HabitReminderScheduler.cancelHabit(context, h.id)
+                                                }
+                                                withContext(Dispatchers.IO) {
+                                                    dao.clearLogs()
+                                                    dao.clearHabits()
+                                                }
+                                                cloudMessage = "All local data cleared."
+                                                HabitWidgetProvider.refreshAll(context)
+                                            }
                                         },
                                     )
                                 }
@@ -376,8 +567,7 @@ private fun HabitTrackerRoot(
                         initialAvatarPath = settings.userAvatar,
                         onPickAvatar = { cb -> onPickImage("avatar", cb) },
                         onSave = { name, avatarPath ->
-                            settings = settings.copy(userName = name, userAvatar = avatarPath)
-                            prefs.saveProfile(name, avatarPath)
+                            updateSettings(settings.copy(userName = name, userAvatar = avatarPath))
                         },
                         onBack = { stack.pop() },
                     )
@@ -385,9 +575,32 @@ private fun HabitTrackerRoot(
                     AppRoute.Appearance -> AppearanceSettingsPage(
                         settings = settings,
                         onPickWallpaper = { cb -> onPickImage("wallpaper", cb) },
-                        onUpdate = { updated ->
-                            settings = updated
-                            prefs.saveAppearance(updated)
+                        onUpdate = { updated -> updateSettings(updated) },
+                        onBack = { stack.pop() },
+                    )
+
+                    AppRoute.ArchivedHabits -> ArchivedHabitsPage(
+                        archivedHabits = archivedItems,
+                        onUnarchive = { habit ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    dao.setArchived(habit.id, archived = false)
+                                }
+                                if (habit.reminderTime.isNotBlank()) {
+                                    HabitReminderScheduler.scheduleHabit(context, habit.id, habit.title, habit.reminderTime)
+                                }
+                                HabitWidgetProvider.refreshAll(context)
+                            }
+                        },
+                        onDelete = { habit ->
+                            scope.launch {
+                                HabitReminderScheduler.cancelHabit(context, habit.id)
+                                withContext(Dispatchers.IO) {
+                                    dao.deleteLogsForHabit(habit.id)
+                                    dao.deleteHabitById(habit.id)
+                                }
+                                HabitWidgetProvider.refreshAll(context)
+                            }
                         },
                         onBack = { stack.pop() },
                     )
@@ -403,61 +616,10 @@ private fun HabitTrackerRoot(
                                     val fileName = "habit_tracker_backup_${HabitStats.dateKey(LocalDate.now())}.csv"
                                     File(context.cacheDir, fileName).apply { writeText(csv) }
                                 }
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    file,
-                                )
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/csv"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(shareIntent, "Export Habits CSV"))
+                                shareFile(file, "text/csv", "Export Habits CSV")
                             }
                         },
-                        onImportCsv = {
-                            onPickCsv { uri ->
-                                scope.launch {
-                                    val importedCount = withContext(Dispatchers.IO) {
-                                        val content = context.contentResolver
-                                            .openInputStream(uri)
-                                            ?.bufferedReader()
-                                            ?.readText()
-                                            .orEmpty()
-                                        val rows = HabitStats.parseCsvImport(content)
-                                        val existing = dao.getAllHabits()
-                                        val idByTitle = existing.associate {
-                                            it.title.lowercase() to it.id
-                                        }.toMutableMap()
-                                        var logsAdded = 0
-                                        val todayStr = HabitStats.dateKey(LocalDate.now())
-                                        for (row in rows) {
-                                            val key = row.title.lowercase()
-                                            var habitId = idByTitle[key]
-                                            if (habitId == null) {
-                                                val created = row.createdAt.ifBlank { todayStr }
-                                                habitId = dao.insertHabit(
-                                                    HabitEntity(
-                                                        title = row.title,
-                                                        createdAt = created,
-                                                        reminderTime = "",
-                                                    ),
-                                                ).toInt()
-                                                idByTitle[key] = habitId
-                                            }
-                                            if (row.logDate.isNotBlank()) {
-                                                dao.insertLog(LogEntity(habitId = habitId, date = row.logDate))
-                                                logsAdded++
-                                            }
-                                        }
-                                        logsAdded
-                                    }
-                                    dataStatus = "Imported $importedCount completion records"
-                                    HabitWidgetProvider.refreshAll(context)
-                                }
-                            }
-                        },
+                        onImportBackup = { triggerImportBackup() },
                         onClearAllData = {
                             scope.launch {
                                 val habits = withContext(Dispatchers.IO) { dao.getAllHabits() }
@@ -492,11 +654,14 @@ private fun HabitTrackerRoot(
                 scope.launch {
                     val habitId = withContext(Dispatchers.IO) {
                         if (target == null) {
+                            val minOrder = dao.getMinSortOrder() ?: 0
                             dao.insertHabit(
                                 HabitEntity(
                                     title = title,
                                     createdAt = HabitStats.dateKey(LocalDate.now()),
                                     reminderTime = reminderTime,
+                                    sortOrder = minOrder - 1,
+                                    isArchived = false,
                                 ),
                             ).toInt()
                         } else {
@@ -512,18 +677,18 @@ private fun HabitTrackerRoot(
                     HabitWidgetProvider.refreshAll(context)
                 }
             },
-        )
-
-        IrisDialog(
-            visible = habitToDelete != null,
-            onDismissRequest = { habitToDelete = null },
-            title = "Delete Habit?",
-            message = habitToDelete?.let { "Remove \"${it.title}\" and its streak history?" },
-            confirmText = "Delete",
-            destructive = true,
-            onConfirm = {
-                val target = habitToDelete ?: return@IrisDialog
-                habitToDelete = null
+            onArchive = { target ->
+                editorVisible = false
+                scope.launch {
+                    HabitReminderScheduler.cancelHabit(context, target.id)
+                    withContext(Dispatchers.IO) {
+                        dao.setArchived(target.id, archived = true)
+                    }
+                    HabitWidgetProvider.refreshAll(context)
+                }
+            },
+            onDelete = { target ->
+                editorVisible = false
                 scope.launch {
                     HabitReminderScheduler.cancelHabit(context, target.id)
                     withContext(Dispatchers.IO) {

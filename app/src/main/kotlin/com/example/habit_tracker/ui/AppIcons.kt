@@ -153,4 +153,42 @@ object AppIcons {
             moveTo(5f, 19f); lineTo(19f, 19f)
         }
     }
+
+    val Cloud: ImageVector by lazy {
+        strokeIcon("Cloud", strokeWidth = 1.8f) {
+            moveTo(6.5f, 18.5f)
+            lineTo(17.5f, 18.5f)
+            arcTo(3.5f, 3.5f, 0f, false, false, 18f, 11.6f)
+            arcTo(5.5f, 5.5f, 0f, false, false, 7.5f, 10.2f)
+            arcTo(4f, 4f, 0f, false, false, 6.5f, 18.5f)
+            close()
+        }
+    }
+
+    val Archive: ImageVector by lazy {
+        strokeIcon("Archive", strokeWidth = 1.8f) {
+            moveTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 8.5f); lineTo(4f, 8.5f); close()
+            moveTo(5.5f, 8.5f); lineTo(5.5f, 18.5f); lineTo(18.5f, 18.5f); lineTo(18.5f, 8.5f)
+            moveTo(10f, 12.5f); lineTo(14f, 12.5f)
+        }
+    }
+
+    val DragHandle: ImageVector by lazy {
+        strokeIcon("DragHandle", strokeWidth = 2.6f) {
+            moveTo(9f, 7f); lineTo(9f, 7f)
+            moveTo(15f, 7f); lineTo(15f, 7f)
+            moveTo(9f, 12f); lineTo(9f, 12f)
+            moveTo(15f, 12f); lineTo(15f, 12f)
+            moveTo(9f, 17f); lineTo(9f, 17f)
+            moveTo(15f, 17f); lineTo(15f, 17f)
+        }
+    }
+
+    val Info: ImageVector by lazy {
+        strokeIcon("Info", strokeWidth = 1.8f) {
+            circle(12f, 12f, 9f)
+            moveTo(12f, 11f); lineTo(12f, 16f)
+            moveTo(12f, 8f); lineTo(12f, 8f)
+        }
+    }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -150,11 +151,14 @@ fun <T> ReorderableColumn(
     key: (T) -> Any,
     onMove: (from: Int, to: Int) -> Unit,
     modifier: Modifier = Modifier,
+    dragAfterLongPress: Boolean = false,
     itemContent: @Composable (item: T, isDragging: Boolean, handle: Modifier) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalColorOSHaptics.current
     val motion = IrisTheme.motion
+    val density = LocalDensity.current
+    val horizontalLimitPx = with(density) { 28.dp.toPx() }
     val heights = remember { mutableStateMapOf<Any, Int>() }
     val shifts = remember { mutableMapOf<Any, Animatable<Float, AnimationVector1D>>() }
     val dragOffset = remember { Animatable(0f) }
@@ -231,44 +235,73 @@ fun <T> ReorderableColumn(
             key(k) {
                 val dragging = index == draggingIndex
                 val lift by animateFloatAsState(if (dragging) 1.035f else 1f, motion.press, label = "reorderLift")
+                val physicsState = rememberPhysicsDragState()
                 val shift = shiftOf(k)
-                val handle = Modifier.pointerInput(index) {
-                    detectDragGestures(
-                        onDragStart = {
-                            if (draggingIndex < 0) {
-                                draggingIndex = index
-                                targetIndex = index
-                                rawOffset = 0f
-                                haptics.perform(IrisHaptic.DragStart)
-                                scope.launch { dragOffset.snapTo(0f) }
-                            }
-                        },
-                        onDrag = { change, amount ->
-                            if (draggingIndex == index) {
-                                change.consume()
-                                rawOffset += amount.y
-                                val o = rawOffset
-                                scope.launch { dragOffset.snapTo(o) }
-                                val t = computeTarget(o)
-                                if (t != targetIndex) {
-                                    targetIndex = t
-                                    haptics.perform(IrisHaptic.Selection)
-                                    applyShifts()
+                val onStart: (Offset) -> Unit = {
+                    if (draggingIndex < 0) {
+                        draggingIndex = index
+                        targetIndex = index
+                        rawOffset = 0f
+                        physicsState.start(1.035f)
+                        haptics.perform(IrisHaptic.DragStart)
+                        scope.launch { dragOffset.snapTo(0f) }
+                    }
+                }
+                val onDragMove: (Offset) -> Unit = { amount ->
+                    rawOffset += amount.y
+                    val o = rawOffset
+                    scope.launch { dragOffset.snapTo(o) }
+                    physicsState.drag(Offset(amount.x, 0f), horizontalLimitPx, 4f)
+                    val t = computeTarget(o)
+                    if (t != targetIndex) {
+                        targetIndex = t
+                        haptics.perform(IrisHaptic.Selection)
+                        applyShifts()
+                    }
+                }
+                val onEnd: () -> Unit = {
+                    if (draggingIndex == index) {
+                        physicsState.release(Velocity.Zero)
+                        settle()
+                    }
+                }
+                val handle = Modifier.pointerInput(index, dragAfterLongPress) {
+                    if (dragAfterLongPress) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = onStart,
+                            onDrag = { change, amount ->
+                                if (draggingIndex == index) {
+                                    change.consume()
+                                    onDragMove(amount)
                                 }
-                            }
-                        },
-                        onDragEnd = { if (draggingIndex == index) settle() },
-                        onDragCancel = { if (draggingIndex == index) settle() },
-                    )
+                            },
+                            onDragEnd = onEnd,
+                            onDragCancel = onEnd,
+                        )
+                    } else {
+                        detectDragGestures(
+                            onDragStart = onStart,
+                            onDrag = { change, amount ->
+                                if (draggingIndex == index) {
+                                    change.consume()
+                                    onDragMove(amount)
+                                }
+                            },
+                            onDragEnd = onEnd,
+                            onDragCancel = onEnd,
+                        )
+                    }
                 }
                 Box(
                     Modifier
                         .onSizeChanged { heights[k] = it.height }
                         .zIndex(if (dragging) 1f else 0f)
                         .graphicsLayer {
+                            translationX = physicsState.offset.value.x
                             translationY = if (dragging) dragOffset.value else shift.value
                             scaleX = lift
                             scaleY = lift
+                            rotationZ = physicsState.rotation.value
                         },
                 ) {
                     itemContent(item, dragging, handle)

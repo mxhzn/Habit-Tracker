@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [HabitEntity::class, LogEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class HabitDatabase : RoomDatabase() {
@@ -33,6 +33,14 @@ abstract class HabitDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE habits ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE habits ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE habits SET sort_order = id")
+            }
+        }
+
         fun getInstance(context: Context): HabitDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -40,7 +48,8 @@ abstract class HabitDatabase : RoomDatabase() {
                     HabitDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .fallbackToDestructiveMigration(true)
                     .build()
                     .also { instance = it }
             }

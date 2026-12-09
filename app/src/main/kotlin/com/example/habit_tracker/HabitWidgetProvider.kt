@@ -58,7 +58,15 @@ class HabitWidgetProvider : AppWidgetProvider() {
                 db.rawQuery("SELECT habit_id FROM logs WHERE date = ?", arrayOf(today)).use { c ->
                     while (c.moveToNext()) doneIds.add(c.getInt(0))
                 }
-                db.rawQuery("SELECT id, title FROM habits ORDER BY id DESC", null).use { c ->
+                val cursor = try {
+                    db.rawQuery(
+                        "SELECT id, title FROM habits WHERE is_archived = 0 ORDER BY sort_order ASC, id DESC",
+                        null,
+                    )
+                } catch (_: Exception) {
+                    db.rawQuery("SELECT id, title FROM habits ORDER BY id DESC", null)
+                }
+                cursor.use { c ->
                     while (c.moveToNext()) {
                         val id = c.getInt(0)
                         val title = c.getString(1) ?: ""

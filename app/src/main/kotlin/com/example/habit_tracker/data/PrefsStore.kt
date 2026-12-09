@@ -27,6 +27,28 @@ enum class BgTypePref(val key: String, val label: String) {
     }
 }
 
+enum class FirstDayOfWeekPref(val key: String, val label: String) {
+    MONDAY("monday", "Monday"),
+    SUNDAY("sunday", "Sunday"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): FirstDayOfWeekPref =
+            entries.firstOrNull { it.key == key } ?: MONDAY
+    }
+}
+
+enum class StartupTabPref(val key: String, val label: String, val pageIndex: Int) {
+    TODAY("today", "Today", 1),
+    SUMMARY("summary", "Summary", 0),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): StartupTabPref =
+            entries.firstOrNull { it.key == key } ?: TODAY
+    }
+}
+
 data class AppSettingsState(
     val themeMode: ThemeModePref = ThemeModePref.SYSTEM,
     val accentColor: Int = DEFAULT_ACCENT,
@@ -37,6 +59,11 @@ data class AppSettingsState(
     val bgDim: Float = 0.45f,
     val userName: String = "",
     val userAvatar: String = "",
+    val firstDayOfWeek: FirstDayOfWeekPref = FirstDayOfWeekPref.MONDAY,
+    val defaultStartupTab: StartupTabPref = StartupTabPref.TODAY,
+    val globalReminderEnabled: Boolean = false,
+    val globalReminderTime: String = "20:00",
+    val skipReminderIfCompleted: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_ACCENT = 0xFF6EE7B7.toInt()
@@ -58,9 +85,18 @@ class PrefsStore(context: Context) {
         bgDim = prefs.getFloat("bg_dim", 0.45f),
         userName = prefs.getString("user_name", "").orEmpty(),
         userAvatar = prefs.getString("user_avatar", "").orEmpty(),
+        firstDayOfWeek = FirstDayOfWeekPref.fromKey(
+            prefs.getString("first_day_of_week", FirstDayOfWeekPref.MONDAY.key),
+        ),
+        defaultStartupTab = StartupTabPref.fromKey(
+            prefs.getString("default_startup_tab", StartupTabPref.TODAY.key),
+        ),
+        globalReminderEnabled = prefs.getBoolean("global_reminder_enabled", false),
+        globalReminderTime = prefs.getString("global_reminder_time", "20:00") ?: "20:00",
+        skipReminderIfCompleted = prefs.getBoolean("skip_reminder_if_completed", true),
     )
 
-    fun saveAppearance(state: AppSettingsState) {
+    fun saveAll(state: AppSettingsState) {
         prefs.edit()
             .putString("theme_mode", state.themeMode.key)
             .putInt("accent_color", state.accentColor)
@@ -69,13 +105,13 @@ class PrefsStore(context: Context) {
             .putString("bg_image", state.bgImage)
             .putFloat("bg_blur", state.bgBlur)
             .putFloat("bg_dim", state.bgDim)
-            .apply()
-    }
-
-    fun saveProfile(name: String, avatarPath: String) {
-        prefs.edit()
-            .putString("user_name", name)
-            .putString("user_avatar", avatarPath)
+            .putString("user_name", state.userName)
+            .putString("user_avatar", state.userAvatar)
+            .putString("first_day_of_week", state.firstDayOfWeek.key)
+            .putString("default_startup_tab", state.defaultStartupTab.key)
+            .putBoolean("global_reminder_enabled", state.globalReminderEnabled)
+            .putString("global_reminder_time", state.globalReminderTime)
+            .putBoolean("skip_reminder_if_completed", state.skipReminderIfCompleted)
             .apply()
     }
 }

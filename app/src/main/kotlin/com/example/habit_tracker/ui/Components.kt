@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,9 +45,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.habit_tracker.data.AppSettingsState
 import com.example.habit_tracker.data.BgTypePref
+import com.example.habit_tracker.data.FirstDayOfWeekPref
 import com.example.habit_tracker.data.HabitItem
 import dev.irisui.buttons.IrisIconButton
 import dev.irisui.buttons.IrisPrimaryButton
@@ -67,6 +66,7 @@ import dev.irisui.inputs.IrisNumberPicker
 import dev.irisui.inputs.IrisSwitch
 import dev.irisui.inputs.IrisTextField
 import dev.irisui.popups.IrisBottomSheet
+import dev.irisui.popups.IrisDialog
 import dev.irisui.popups.IrisDialogContainer
 import kotlinx.coroutines.delay
 import java.io.File
@@ -292,6 +292,8 @@ fun HabitEditorSheet(
     existing: HabitItem?,
     onDismissRequest: () -> Unit,
     onSave: (title: String, reminderTime: String) -> Unit,
+    onArchive: (HabitItem) -> Unit,
+    onDelete: (HabitItem) -> Unit,
 ) {
     var title by remember(visible, existing) { mutableStateOf(existing?.title.orEmpty()) }
     val initialRem = existing?.reminderTime.orEmpty()
@@ -306,6 +308,8 @@ fun HabitEditorSheet(
             initialRem.split(":").getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0,
         )
     }
+    var confirmArchive by remember(visible, existing) { mutableStateOf(false) }
+    var confirmDelete by remember(visible, existing) { mutableStateOf(false) }
 
     val colors = IrisTheme.colors
     IrisBottomSheet(visible = visible, onDismissRequest = onDismissRequest, showHandle = true) {
@@ -398,15 +402,62 @@ fun HabitEditorSheet(
                     }
                 }
             }
+
+            if (existing != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    IrisSecondaryButton(
+                        text = "Archive",
+                        leadingIcon = AppIcons.Archive,
+                        modifier = Modifier.weight(1f),
+                        onClick = { confirmArchive = true },
+                    )
+                    IrisSecondaryButton(
+                        text = "Delete",
+                        leadingIcon = IrisIcons.Trash,
+                        modifier = Modifier.weight(1f),
+                        contentColor = colors.destructive,
+                        onClick = { confirmDelete = true },
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(20.dp))
     }
+
+    IrisDialog(
+        visible = confirmArchive && existing != null,
+        onDismissRequest = { confirmArchive = false },
+        title = "Archive Habit?",
+        message = existing?.let { "Hide \"${it.title}\" from Today while keeping its streak history? You can restore it anytime from Settings." },
+        confirmText = "Archive",
+        onConfirm = {
+            confirmArchive = false
+            existing?.let(onArchive)
+        },
+    )
+
+    IrisDialog(
+        visible = confirmDelete && existing != null,
+        onDismissRequest = { confirmDelete = false },
+        title = "Delete Habit?",
+        message = existing?.let { "Remove \"${it.title}\" and all of its streak history permanently?" },
+        confirmText = "Delete",
+        destructive = true,
+        onConfirm = {
+            confirmDelete = false
+            existing?.let(onDelete)
+        },
+    )
 }
 
 @Composable
 fun IrisDatePickerDialog(
     visible: Boolean,
     selectedDate: LocalDate,
+    firstDayOfWeek: FirstDayOfWeekPref,
     onDateSelected: (LocalDate) -> Unit,
     onDismissRequest: () -> Unit,
 ) {
@@ -419,12 +470,19 @@ fun IrisDatePickerDialog(
     IrisDialogContainer(visible = visible, onDismissRequest = onDismissRequest) {
         val colors = IrisTheme.colors
         val firstOfMonth = displayedMonth.atDay(1)
-        val leadingEmpty = firstOfMonth.dayOfWeek.value - 1
+        val leadingEmpty = when (firstDayOfWeek) {
+            FirstDayOfWeekPref.MONDAY -> firstOfMonth.dayOfWeek.value - 1
+            FirstDayOfWeekPref.SUNDAY -> firstOfMonth.dayOfWeek.value % 7
+        }
         val daysInMonth = displayedMonth.lengthOfMonth()
         val totalCells = leadingEmpty + daysInMonth
         val rows = (totalCells + 6) / 7
         val canPrev = displayedMonth.isAfter(YearMonth.from(minDate))
         val canNext = displayedMonth.isBefore(YearMonth.from(today))
+        val headers = when (firstDayOfWeek) {
+            FirstDayOfWeekPref.MONDAY -> listOf("M", "T", "W", "T", "F", "S", "S")
+            FirstDayOfWeekPref.SUNDAY -> listOf("S", "M", "T", "W", "T", "F", "S")
+        }
 
         Column(Modifier.padding(16.dp)) {
             Row(
@@ -453,7 +511,7 @@ fun IrisDatePickerDialog(
             }
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth()) {
-                listOf("M", "T", "W", "T", "F", "S", "S").forEach { wd ->
+                headers.forEach { wd ->
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         IrisText(
                             wd,
