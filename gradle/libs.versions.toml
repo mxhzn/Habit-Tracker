@@ -6,6 +6,7 @@ composeBom = "2026.09.00"
 activity = "1.13.0"
 core = "1.19.0"
 room = "2.8.5"
+glance = "1.2.0"
 junit = "4.13.2"
 
 [libraries]
@@ -20,6 +21,8 @@ compose-animation = { group = "androidx.compose.animation", name = "animation" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+androidx-glance = { group = "androidx.glance", name = "glance", version.ref = "glance" }
+androidx-glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

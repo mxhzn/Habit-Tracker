@@ -35,10 +35,19 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <activity
+            android:name=".widget.HabitTilesConfigActivity"
+            android:exported="true"
+            android:label="@string/widget_tiles_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".HabitWidgetProvider"
             android:exported="true"
-            android:label="@string/app_name">
+            android:label="@string/widget_progress_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -48,8 +57,16 @@
         </receiver>
 
         <receiver
-            android:name=".HabitToggleReceiver"
-            android:exported="false" />
+            android:name=".widget.HabitTilesWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_tiles_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/habit_tiles_widget_info" />
+        </receiver>
 
         <receiver
             android:name=".notifications.HabitReminderReceiver"
