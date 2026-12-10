@@ -2,6 +2,9 @@ package com.example.habit_tracker.widget
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -12,6 +15,7 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
+import androidx.glance.action.Action
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -33,7 +37,6 @@ import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
-import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
@@ -42,13 +45,25 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextDecoration
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import com.example.habit_tracker.data.HabitDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class HabitProgressWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = loadWidgetSnapshot(context)
+        val dao = HabitDatabase.getInstance(context).habitDao()
+        val initialHabits = withContext(Dispatchers.IO) { dao.getActiveHabits() }
+        val initialLogs = withContext(Dispatchers.IO) { dao.getAllLogs() }
+
         provideContent {
+            val activeHabits by dao.observeActiveHabits().collectAsState(initial = initialHabits)
+            val logs by dao.observeLogs().collectAsState(initial = initialLogs)
+            val tick by WidgetSignalBus.refreshTick.collectAsState()
+            val snapshot = remember(activeHabits, logs, tick) {
+                buildWidgetSnapshot(context, activeHabits, logs)
+            }
             HabitProgressContent(snapshot)
         }
     }
@@ -75,7 +90,8 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
     val isShortWide = h < 115.dp && w >= 115.dp
     val isCompactSquare = w < 220.dp && h >= 115.dp
 
-    val openAction = actionStartActivity(openTodayIntent(context))
+    val openTodayAction = actionStartActivity(openTodayIntent(context))
+    val openSummaryAction = actionStartActivity(openSummaryIntent(context))
 
     Box(
         modifier = GlanceModifier
@@ -92,7 +108,7 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
-                        .clickable(openAction),
+                        .clickable(openSummaryAction),
                     contentAlignment = Alignment.Center,
                 ) {
                     ProgressRingView(
@@ -104,6 +120,7 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                         trackArgb = trackArgb,
                         textProvider = textPrimary,
                         fontSizeSp = if (ringDp >= 58.dp) 14f else 12f,
+                        onClick = openSummaryAction,
                     )
                 }
             }
@@ -120,9 +137,7 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
-                        modifier = GlanceModifier
-                            .clickable(openAction)
-                            .padding(end = 8.dp),
+                        modifier = GlanceModifier.padding(end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ProgressRingView(
@@ -134,9 +149,10 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                             trackArgb = trackArgb,
                             textProvider = textPrimary,
                             fontSizeSp = 12f,
+                            onClick = openSummaryAction,
                         )
                         Spacer(GlanceModifier.width(10.dp))
-                        Column {
+                        Column(modifier = GlanceModifier.clickable(openTodayAction)) {
                             Text(
                                 text = "Daily ${snapshot.pct}%",
                                 style = TextStyle(
@@ -199,7 +215,6 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                     Row(
                         modifier = GlanceModifier
                             .fillMaxWidth()
-                            .clickable(openAction)
                             .padding(bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -212,9 +227,14 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                             trackArgb = trackArgb,
                             textProvider = textPrimary,
                             fontSizeSp = 12f,
+                            onClick = openSummaryAction,
                         )
                         Spacer(GlanceModifier.width(10.dp))
-                        Column {
+                        Column(
+                            modifier = GlanceModifier
+                                .defaultWeight()
+                                .clickable(openTodayAction),
+                        ) {
                             Text(
                                 text = "Daily ${snapshot.pct}%",
                                 style = TextStyle(
@@ -237,7 +257,7 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accentProvider = accentProvider,
-                        onEmptyOpen = openAction,
+                        onEmptyOpen = openTodayAction,
                         compact = true,
                     )
                 }
@@ -250,7 +270,6 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                     Row(
                         modifier = GlanceModifier
                             .fillMaxWidth()
-                            .clickable(openAction)
                             .padding(bottom = if (isTall) 12.dp else 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -263,40 +282,48 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                             trackArgb = trackArgb,
                             textProvider = textPrimary,
                             fontSizeSp = if (isTall) 14f else 13f,
+                            onClick = openSummaryAction,
                         )
                         Spacer(GlanceModifier.width(12.dp))
-                        Column(modifier = GlanceModifier.defaultWeight()) {
-                            Text(
-                                text = "Today",
-                                style = TextStyle(
-                                    color = textPrimary,
-                                    fontSize = if (isTall) 18.sp else 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                            )
-                            Text(
-                                text = if (snapshot.total == 0) {
-                                    "Tap to add your first habit"
-                                } else {
-                                    "${snapshot.done} of ${snapshot.total} completed"
-                                },
-                                style = TextStyle(color = textSecondary, fontSize = 12.sp),
-                            )
-                        }
-                        Box(
+                        Row(
                             modifier = GlanceModifier
-                                .cornerRadius(99.dp)
-                                .background(accent.copy(alpha = 0.20f))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .defaultWeight()
+                                .clickable(openTodayAction),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "${snapshot.pct}%",
-                                style = TextStyle(
-                                    color = accentProvider,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                            )
+                            Column(modifier = GlanceModifier.defaultWeight()) {
+                                Text(
+                                    text = "Today",
+                                    style = TextStyle(
+                                        color = textPrimary,
+                                        fontSize = if (isTall) 18.sp else 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                )
+                                Text(
+                                    text = if (snapshot.total == 0) {
+                                        "Tap to add your first habit"
+                                    } else {
+                                        "${snapshot.done} of ${snapshot.total} completed"
+                                    },
+                                    style = TextStyle(color = textSecondary, fontSize = 12.sp),
+                                )
+                            }
+                            Box(
+                                modifier = GlanceModifier
+                                    .cornerRadius(99.dp)
+                                    .background(accent.copy(alpha = 0.20f))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "${snapshot.pct}%",
+                                    style = TextStyle(
+                                        color = accentProvider,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                )
+                            }
                         }
                     }
 
@@ -307,7 +334,7 @@ private fun HabitProgressContent(snapshot: WidgetSnapshot) {
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accentProvider = accentProvider,
-                        onEmptyOpen = openAction,
+                        onEmptyOpen = openTodayAction,
                         compact = false,
                     )
                 }
@@ -326,16 +353,21 @@ private fun ProgressRingView(
     trackArgb: Int,
     textProvider: ColorProvider,
     fontSizeSp: Float,
+    onClick: Action,
 ) {
-    val bmp = renderRingBitmap(
-        sizePx = (ringSize.value * 3f).toInt().coerceAtLeast(96),
-        progress = pct / 100f,
-        accentArgb = accentArgb,
-        trackArgb = trackArgb,
-        strokePx = 14f,
-    )
+    val bmp = remember(ringSize, pct, accentArgb, trackArgb) {
+        renderRingBitmap(
+            sizePx = (ringSize.value * 3f).toInt().coerceAtLeast(96),
+            progress = pct / 100f,
+            accentArgb = accentArgb,
+            trackArgb = trackArgb,
+            strokePx = 14f,
+        )
+    }
     Box(
-        modifier = GlanceModifier.size(ringSize),
+        modifier = GlanceModifier
+            .size(ringSize)
+            .clickable(onClick),
         contentAlignment = Alignment.Center,
     ) {
         Image(
@@ -362,7 +394,7 @@ private fun ColumnScope.HabitChecklistArea(
     textPrimary: ColorProvider,
     textSecondary: ColorProvider,
     accentProvider: ColorProvider,
-    onEmptyOpen: androidx.glance.action.Action,
+    onEmptyOpen: Action,
     compact: Boolean,
 ) {
     if (habits.isEmpty()) {
@@ -390,6 +422,9 @@ private fun ColumnScope.HabitChecklistArea(
             .defaultWeight(),
     ) {
         items(habits, itemId = { it.id.toLong() }) { habit ->
+            val toggleAction = actionRunCallback<ToggleWidgetHabitAction>(
+                actionParametersOf(HabitIdParamKey to habit.id),
+            )
             Box(
                 modifier = GlanceModifier
                     .fillMaxWidth()
@@ -400,11 +435,7 @@ private fun ColumnScope.HabitChecklistArea(
                         .fillMaxWidth()
                         .cornerRadius(14.dp)
                         .background(if (habit.completedToday) cardDoneFill else cardFill)
-                        .clickable(
-                            actionRunCallback<ToggleWidgetHabitAction>(
-                                actionParametersOf(HabitIdParamKey to habit.id),
-                            ),
-                        )
+                        .clickable(toggleAction)
                         .padding(
                             horizontal = if (compact) 10.dp else 12.dp,
                             vertical = if (compact) 7.dp else 10.dp,

@@ -64,7 +64,6 @@ import dev.irisui.effects.ReorderableColumn
 import dev.irisui.effects.TouchDragAxes
 import dev.irisui.effects.TouchMotionDefaults
 import dev.irisui.effects.irisClickable
-import dev.irisui.effects.physicsDrag
 import dev.irisui.effects.touchMotion
 import dev.irisui.inputs.IrisCircularProgress
 import java.time.LocalDate
@@ -509,20 +508,6 @@ fun TodayTab(
                                 "${habit.currentStreak}d",
                                 style = IrisTheme.typography.label.copy(fontWeight = FontWeight.SemiBold),
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .physicsDrag(maxDistance = 12.dp, liftScale = 1.15f, maxTilt = 8f),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                IrisIcon(
-                                    AppIcons.DragHandle,
-                                    contentDescription = "Hold and drag to reorder",
-                                    tint = colors.contentTertiary,
-                                    size = 16.dp,
-                                )
-                            }
                         }
                     }
                 }

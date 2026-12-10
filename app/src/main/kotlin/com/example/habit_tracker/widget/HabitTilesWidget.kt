@@ -3,7 +3,11 @@ package com.example.habit_tracker.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -36,27 +40,54 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextDecoration
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import com.example.habit_tracker.data.HabitDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class HabitTilesWidget : GlanceAppWidget() {
-    override val sizeMode: SizeMode = SizeMode.Exact
+    companion object {
+        private val COMPACT_1X1 = DpSize(56.dp, 56.dp)
+        private val WIDE_2X1 = DpSize(120.dp, 56.dp)
+        private val SMALL_2X2 = DpSize(120.dp, 120.dp)
+        private val WIDE_4X1 = DpSize(240.dp, 56.dp)
+        private val MEDIUM_4X2 = DpSize(240.dp, 120.dp)
+        private val LARGE_4X4 = DpSize(240.dp, 240.dp)
+        private val XL_5X5 = DpSize(320.dp, 320.dp)
+    }
+
+    override val sizeMode: SizeMode = SizeMode.Responsive(
+        setOf(COMPACT_1X1, WIDE_2X1, SMALL_2X2, WIDE_4X1, MEDIUM_4X2, LARGE_4X4, XL_5X5),
+    )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = loadWidgetSnapshot(context)
+        val dao = HabitDatabase.getInstance(context).habitDao()
+        val initialHabits = withContext(Dispatchers.IO) { dao.getActiveHabits() }
+        val initialLogs = withContext(Dispatchers.IO) { dao.getAllLogs() }
         val appWidgetId = runCatching {
             GlanceAppWidgetManager(context).getAppWidgetId(id)
         }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
-        val configuredIds = if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            WidgetConfigStore(context).getSelectedHabitIds(appWidgetId)
-        } else {
-            null
-        }
-        val selectedHabits = if (configuredIds.isNullOrEmpty()) {
-            snapshot.habits
-        } else {
-            val byId = snapshot.habits.associateBy { it.id }
-            configuredIds.mapNotNull { byId[it] }.ifEmpty { snapshot.habits }
-        }
+
         provideContent {
+            val activeHabits by dao.observeActiveHabits().collectAsState(initial = initialHabits)
+            val logs by dao.observeLogs().collectAsState(initial = initialLogs)
+            val tick by WidgetSignalBus.refreshTick.collectAsState()
+
+            val snapshot = remember(activeHabits, logs, tick) {
+                buildWidgetSnapshot(context, activeHabits, logs)
+            }
+            val selectedHabits = remember(snapshot, appWidgetId, tick) {
+                val configuredIds = if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    WidgetConfigStore(context).getSelectedHabitIds(appWidgetId)
+                } else {
+                    null
+                }
+                if (configuredIds.isNullOrEmpty()) {
+                    snapshot.habits
+                } else {
+                    val byId = snapshot.habits.associateBy { it.id }
+                    configuredIds.mapNotNull { byId[it] }.ifEmpty { snapshot.habits }
+                }
+            }
             HabitTilesContent(snapshot = snapshot, habits = selectedHabits)
         }
     }
@@ -82,18 +113,18 @@ private fun HabitTilesContent(
 
     val is1x1 = w < 115.dp && h < 115.dp
     val showHeader = !is1x1 && h >= 105.dp
+    // Enforce >= ~105dp minimum tile width so habit names never crush into "Pro..."
     val cols = when {
-        w < 115.dp -> 1
-        w < 220.dp -> 2
-        w < 320.dp -> 3
-        else -> 4
+        w < 230.dp -> 1
+        w < 310.dp -> 2
+        else -> 3
     }
     val outerPad = if (is1x1) 6.dp else 10.dp
     val headerH = if (showHeader) 26.dp else 0.dp
     val availH = (h - outerPad * 2 - headerH).coerceAtLeast(36.dp)
-    val maxRows = if (is1x1) 1 else (availH.value / 46f).toInt().coerceIn(1, 10)
+    val maxRows = if (is1x1) 1 else (availH.value / 46f).toInt().coerceIn(1, 8)
     val visible = habits.take(cols * maxRows)
-    val openAction = actionStartActivity(openTodayIntent(context))
+    val openTodayAction = actionStartActivity(openTodayIntent(context))
 
     Box(
         modifier = GlanceModifier
@@ -110,7 +141,7 @@ private fun HabitTilesContent(
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp, vertical = 2.dp)
-                        .clickable(openAction),
+                        .clickable(openTodayAction),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -140,7 +171,7 @@ private fun HabitTilesContent(
                         .defaultWeight()
                         .cornerRadius(16.dp)
                         .background(tileFill)
-                        .clickable(openAction)
+                        .clickable(openTodayAction)
                         .padding(10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -153,7 +184,7 @@ private fun HabitTilesContent(
                 val rows = visible.chunked(cols)
                 val rowHeightDp = availH.value / rows.size.coerceAtLeast(1)
                 val showTwoLines = rowHeightDp >= 58f
-                val showStreak = rowHeightDp >= 52f && (w.value / cols) >= 84f
+                val showStreak = rowHeightDp >= 54f && (w.value / cols) >= 100f
 
                 rows.forEach { rowItems ->
                     Row(
@@ -180,8 +211,8 @@ private fun HabitTilesContent(
                                             ),
                                         )
                                         .padding(
-                                            horizontal = if (is1x1) 8.dp else 10.dp,
-                                            vertical = if (is1x1) 6.dp else 8.dp,
+                                            horizontal = if (is1x1) 6.dp else 10.dp,
+                                            vertical = if (is1x1) 4.dp else 8.dp,
                                         ),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -193,7 +224,7 @@ private fun HabitTilesContent(
                                             text = if (habit.completedToday) "✓" else "○",
                                             style = TextStyle(
                                                 color = if (habit.completedToday) accentProvider else textSecondary,
-                                                fontSize = if (is1x1) 13.sp else 12.sp,
+                                                fontSize = if (is1x1) 12.sp else 13.sp,
                                                 fontWeight = FontWeight.Bold,
                                             ),
                                         )
@@ -204,7 +235,7 @@ private fun HabitTilesContent(
                                             maxLines = if (showTwoLines) 2 else 1,
                                             style = TextStyle(
                                                 color = if (habit.completedToday) textSecondary else textPrimary,
-                                                fontSize = if (is1x1) 12.sp else 13.sp,
+                                                fontSize = if (is1x1) 11.sp else 13.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 textDecoration = if (habit.completedToday) {
                                                     TextDecoration.LineThrough

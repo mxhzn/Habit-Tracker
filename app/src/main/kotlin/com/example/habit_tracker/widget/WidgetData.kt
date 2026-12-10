@@ -8,7 +8,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.ui.graphics.Color
-import androidx.core.graphics.ColorUtils
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
@@ -16,13 +15,19 @@ import androidx.glance.appwidget.updateAll
 import com.example.habit_tracker.HabitWidgetProvider
 import com.example.habit_tracker.MainActivity
 import com.example.habit_tracker.data.HabitDatabase
+import com.example.habit_tracker.data.HabitEntity
 import com.example.habit_tracker.data.HabitStats
 import com.example.habit_tracker.data.LogEntity
 import com.example.habit_tracker.data.PrefsStore
 import com.example.habit_tracker.data.ThemeModePref
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 data class WidgetHabit(
@@ -44,13 +49,35 @@ data class WidgetSnapshot(
 
 val HabitIdParamKey = ActionParameters.Key<Int>("habit_id")
 
+object WidgetSignalBus {
+    val refreshTick = MutableStateFlow(0L)
+
+    fun notifyChanged() {
+        refreshTick.value = System.currentTimeMillis()
+    }
+}
+
+private val widgetUpdateMutex = Mutex()
+
 fun openTodayIntent(context: Context): Intent =
     Intent(context, MainActivity::class.java).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra("open_tab", 1)
         putExtra("open_today", true)
     }
 
-suspend fun loadWidgetSnapshot(context: Context): WidgetSnapshot {
+fun openSummaryIntent(context: Context): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        putExtra("open_tab", 0)
+        putExtra("open_summary", true)
+    }
+
+fun buildWidgetSnapshot(
+    context: Context,
+    active: List<HabitEntity>,
+    logs: List<LogEntity>,
+): WidgetSnapshot {
     val settings = PrefsStore(context).load()
     val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
@@ -60,9 +87,6 @@ suspend fun loadWidgetSnapshot(context: Context): WidgetSnapshot {
         ThemeModePref.DARK -> true
     }
 
-    val dao = HabitDatabase.getInstance(context).habitDao()
-    val active = dao.getActiveHabits()
-    val logs = dao.getAllLogs()
     val logsMap = HabitStats.logsByHabitMap(logs)
     val today = LocalDate.now()
     val todayKey = HabitStats.dateKey(today)
@@ -88,6 +112,15 @@ suspend fun loadWidgetSnapshot(context: Context): WidgetSnapshot {
         accentColor = Color(settings.accentColor),
         isDark = isDark,
         habits = items,
+    )
+}
+
+suspend fun loadWidgetSnapshot(context: Context): WidgetSnapshot = withContext(Dispatchers.IO) {
+    val dao = HabitDatabase.getInstance(context).habitDao()
+    buildWidgetSnapshot(
+        context = context,
+        active = dao.getActiveHabits(),
+        logs = dao.getAllLogs(),
     )
 }
 
@@ -132,8 +165,23 @@ fun colorToArgb(color: Color): Int = android.graphics.Color.argb(
     (color.blue * 255f + 0.5f).toInt(),
 )
 
-fun blendAlpha(argb: Int, alpha: Float): Int =
-    ColorUtils.setAlphaComponent(argb, (alpha.coerceIn(0f, 1f) * 255f).toInt())
+suspend fun refreshAllGlanceWidgets(context: Context) {
+    val appCtx = context.applicationContext
+    WidgetSignalBus.notifyChanged()
+    widgetUpdateMutex.withLock {
+        coroutineScope {
+            launch { runCatching { HabitProgressWidget().updateAll(appCtx) } }
+            launch { runCatching { HabitTilesWidget().updateAll(appCtx) } }
+        }
+    }
+}
+
+fun refreshAllGlanceWidgetsAsync(context: Context) {
+    val appCtx = context.applicationContext
+    CoroutineScope(Dispatchers.IO).launch {
+        refreshAllGlanceWidgets(appCtx)
+    }
+}
 
 class ToggleWidgetHabitAction : ActionCallback {
     override suspend fun onAction(
@@ -142,19 +190,19 @@ class ToggleWidgetHabitAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         val habitId = parameters[HabitIdParamKey] ?: return
-        val dao = HabitDatabase.getInstance(context).habitDao()
-        val todayKey = HabitStats.dateKey(LocalDate.now())
-        val exists = dao.getAllLogs().any { it.habitId == habitId && it.date == todayKey }
-        if (exists) {
-            dao.deleteLog(habitId, todayKey)
-        } else {
-            dao.insertLog(LogEntity(habitId = habitId, date = todayKey))
+        withContext(Dispatchers.IO) {
+            val dao = HabitDatabase.getInstance(context).habitDao()
+            val todayKey = HabitStats.dateKey(LocalDate.now())
+            if (dao.isLoggedOnDate(habitId, todayKey)) {
+                dao.deleteLog(habitId, todayKey)
+            } else {
+                dao.insertLog(LogEntity(habitId = habitId, date = todayKey))
+            }
         }
         context.sendBroadcast(
             Intent(HabitWidgetProvider.ACTION_HABITS_CHANGED).setPackage(context.packageName),
         )
-        HabitProgressWidget().updateAll(context)
-        HabitTilesWidget().updateAll(context)
+        refreshAllGlanceWidgets(context)
     }
 }
 
@@ -181,13 +229,5 @@ class WidgetConfigStore(context: Context) {
 
     fun clearWidget(appWidgetId: Int) {
         prefs.edit().remove("ids_$appWidgetId").apply()
-    }
-}
-
-fun refreshAllGlanceWidgetsAsync(context: Context) {
-    val appCtx = context.applicationContext
-    CoroutineScope(Dispatchers.IO).launch {
-        runCatching { HabitProgressWidget().updateAll(appCtx) }
-        runCatching { HabitTilesWidget().updateAll(appCtx) }
     }
 }

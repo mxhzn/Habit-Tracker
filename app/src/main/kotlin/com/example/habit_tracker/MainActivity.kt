@@ -20,7 +20,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
@@ -30,7 +29,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,13 +78,11 @@ import dev.irisui.navigation.NavItem
 import dev.irisui.navigation.rememberPageStack
 import dev.irisui.ui.IrisApp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
-import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.roundToInt
 
 private sealed interface AppRoute {
     data object Home : AppRoute
@@ -97,8 +93,7 @@ private sealed interface AppRoute {
 }
 
 class MainActivity : ComponentActivity() {
-    private var openTodaySignal by mutableIntStateOf(0)
-    private var forceOpenToday by mutableStateOf(false)
+    private var openTabSignal by mutableStateOf<Pair<Int, Int>?>(null)
 
     private var pendingImageTargetName: String = "avatar"
     private var onImageCopied: ((String) -> Unit)? = null
@@ -131,14 +126,13 @@ class MainActivity : ComponentActivity() {
         HabitReminderScheduler.ensureChannel(this)
         requestNotificationPermissionIfNeeded()
 
-        forceOpenToday = shouldOpenToday(intent)
-
+        val requestedTab = resolveRequestedTab(intent)
         val db = HabitDatabase.getInstance(this)
         val prefs = PrefsStore(this)
 
         setContent {
             val initialSettings = remember { prefs.load() }
-            val startPage = if (forceOpenToday) 1 else initialSettings.defaultStartupTab.pageIndex
+            val startPage = requestedTab ?: initialSettings.defaultStartupTab.pageIndex
 
             HabitTrackerRoot(
                 context = this,
@@ -146,7 +140,7 @@ class MainActivity : ComponentActivity() {
                 prefs = prefs,
                 initialSettings = initialSettings,
                 initialPage = startPage,
-                openTodaySignal = openTodaySignal,
+                openTabSignal = openTabSignal,
                 onPickImage = { filePrefix, callback ->
                     pendingImageTargetName = filePrefix
                     onImageCopied = callback
@@ -173,15 +167,24 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (shouldOpenToday(intent)) {
-            openTodaySignal++
+        resolveRequestedTab(intent)?.let { targetTab ->
+            val nextCount = (openTabSignal?.first ?: 0) + 1
+            openTabSignal = nextCount to targetTab
         }
     }
 
-    private fun shouldOpenToday(intent: Intent?): Boolean {
-        if (intent == null) return false
-        return intent.getBooleanExtra("open_today", false) ||
+    private fun resolveRequestedTab(intent: Intent?): Int? {
+        if (intent == null) return null
+        if (intent.hasExtra("open_tab")) {
+            return intent.getIntExtra("open_tab", 1).coerceIn(0, 2)
+        }
+        if (intent.getBooleanExtra("open_summary", false)) return 0
+        if (intent.getBooleanExtra("open_today", false) ||
             (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == "habittracker")
+        ) {
+            return 1
+        }
+        return null
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -216,7 +219,7 @@ private fun HabitTrackerRoot(
     prefs: PrefsStore,
     initialSettings: AppSettingsState,
     initialPage: Int,
-    openTodaySignal: Int,
+    openTabSignal: Pair<Int, Int>?,
     onPickImage: (String, (String) -> Unit) -> Unit,
     onPickBackupFile: ((Uri) -> Unit) -> Unit,
 ) {
@@ -373,24 +376,41 @@ private fun HabitTrackerRoot(
     IrisApp(darkTheme = isDark, colors = customColors) {
         val stack = rememberPageStack<AppRoute>(AppRoute.Home)
         val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { 3 })
-        var pillDragProgress by remember { mutableStateOf<Float?>(null) }
-        var tapPrevPage by remember { mutableStateOf<Int?>(null) }
-        val tapAnim = remember { Animatable(1f) }
+        val contentAlpha = remember { Animatable(1f) }
+        val contentScale = remember { Animatable(1f) }
+        var tabTransitionJob by remember { mutableStateOf<Job?>(null) }
 
-        LaunchedEffect(openTodaySignal) {
-            if (openTodaySignal > 0) {
+        LaunchedEffect(openTabSignal) {
+            if (openTabSignal != null) {
                 while (stack.canPop) stack.pop()
-                pagerState.scrollToPage(1)
+                tabTransitionJob?.cancel()
+                contentAlpha.snapTo(1f)
+                contentScale.snapTo(1f)
+                pagerState.scrollToPage(openTabSignal.second.coerceIn(0, 2))
             }
         }
 
-        LaunchedEffect(pillDragProgress) {
-            val frac = pillDragProgress
-            if (frac != null) {
-                val nearest = frac.roundToInt().coerceIn(0, 2)
-                if (pagerState.currentPage != nearest) {
-                    pagerState.scrollToPage(nearest)
+        fun switchTabSequential(target: Int) {
+            if (target == pagerState.currentPage && tabTransitionJob == null) return
+            tabTransitionJob?.cancel()
+            tabTransitionJob = scope.launch {
+                contentAlpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 90, easing = IrisEasing.Accelerate),
+                )
+                pagerState.scrollToPage(target)
+                contentScale.snapTo(0.97f)
+                launch {
+                    contentScale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 160, easing = IrisEasing.Decelerate),
+                    )
                 }
+                contentAlpha.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 160, easing = IrisEasing.Decelerate),
+                )
+                tabTransitionJob = null
             }
         }
 
@@ -407,190 +427,16 @@ private fun HabitTrackerRoot(
                                 NavItem("Settings", IrisIcons.Tune, IrisIcons.Tune),
                             )
                         }
-                        val visualIndex = pillDragProgress?.roundToInt()?.coerceIn(0, 2)
-                            ?: pagerState.currentPage
-                        val pageOffset = pagerState.currentPage + pagerState.currentPageOffsetFraction
-
-                        @Composable
-                        fun RenderTabPage(page: Int, padding: PaddingValues) {
-                            when (page) {
-                                0 -> SummaryTab(
-                                    habits = todayItems,
-                                    logsByHabit = logsByHabit,
-                                    contentPadding = padding,
-                                )
-
-                                1 -> TodayTab(
-                                    userName = settings.userName,
-                                    selectedDate = selectedDate,
-                                    firstDayOfWeek = settings.firstDayOfWeek,
-                                    habits = selectedItems,
-                                    logsByHabit = logsByHabit,
-                                    contentPadding = padding,
-                                    onSelectDate = { selectedDate = it },
-                                    onToggleHabit = { habit ->
-                                        scope.launch {
-                                            val key = HabitStats.dateKey(selectedDate)
-                                            withContext(Dispatchers.IO) {
-                                                if (habit.completedOnDate) {
-                                                    dao.deleteLog(habit.id, key)
-                                                } else {
-                                                    dao.insertLog(LogEntity(habit.id, key))
-                                                }
-                                            }
-                                            HabitWidgetProvider.refreshAll(context)
-                                        }
-                                    },
-                                    onEditHabit = { habit ->
-                                        editingHabit = habit
-                                        editorVisible = true
-                                    },
-                                    onMoveHabit = { fromIndex, toIndex ->
-                                        if (fromIndex in selectedItems.indices && toIndex in selectedItems.indices && fromIndex != toIndex) {
-                                            val reordered = selectedItems.toMutableList()
-                                            val moved = reordered.removeAt(fromIndex)
-                                            reordered.add(toIndex, moved)
-                                            val orderedIds = reordered.map { it.id }
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    dao.updateSortOrders(orderedIds)
-                                                }
-                                                HabitWidgetProvider.refreshAll(context)
-                                            }
-                                        }
-                                    },
-                                )
-
-                                else -> SettingsScreen(
-                                    settings = settings,
-                                    archivedCount = archivedItems.size,
-                                    cloudState = cloudState,
-                                    cloudMessage = cloudMessage,
-                                    contentPadding = padding,
-                                    onOpenAppearance = { stack.push(AppRoute.Appearance) },
-                                    onOpenProfile = { stack.push(AppRoute.Profile) },
-                                    onChangeFirstDayOfWeek = { firstDay ->
-                                        updateSettings(settings.copy(firstDayOfWeek = firstDay))
-                                    },
-                                    onChangeDefaultStartupTab = { tab ->
-                                        updateSettings(settings.copy(defaultStartupTab = tab))
-                                    },
-                                    onOpenArchivedHabits = { stack.push(AppRoute.ArchivedHabits) },
-                                    onToggleGlobalReminder = { enabled ->
-                                        updateSettings(settings.copy(globalReminderEnabled = enabled))
-                                        if (enabled) {
-                                            HabitReminderScheduler.scheduleGlobalReminder(
-                                                context,
-                                                settings.globalReminderTime,
-                                            )
-                                        } else {
-                                            HabitReminderScheduler.cancelGlobalReminder(context)
-                                        }
-                                    },
-                                    onChangeGlobalReminderTime = { hhmm ->
-                                        updateSettings(settings.copy(globalReminderTime = hhmm))
-                                        if (settings.globalReminderEnabled) {
-                                            HabitReminderScheduler.scheduleGlobalReminder(context, hhmm)
-                                        }
-                                    },
-                                    onToggleSkipIfCompleted = { skip ->
-                                        updateSettings(settings.copy(skipReminderIfCompleted = skip))
-                                    },
-                                    onToggleCloudSignIn = {
-                                        scope.launch {
-                                            cloudState = cloudRepo.toggleSignIn()
-                                            cloudMessage = null
-                                        }
-                                    },
-                                    onToggleAutoBackup = { enabled ->
-                                        scope.launch {
-                                            cloudState = cloudRepo.setAutoBackup(enabled)
-                                        }
-                                    },
-                                    onChangeBackupFrequency = { freq ->
-                                        scope.launch {
-                                            cloudState = cloudRepo.setFrequency(freq)
-                                        }
-                                    },
-                                    onCloudBackupNow = {
-                                        scope.launch {
-                                            val res = cloudRepo.backupNow(dao)
-                                            cloudState = res.state
-                                            cloudMessage = res.message
-                                        }
-                                    },
-                                    onCloudRestoreFromDrive = {
-                                        scope.launch {
-                                            val res = cloudRepo.restoreFromDrive(dao)
-                                            cloudState = res.state
-                                            cloudMessage = res.message
-                                            HabitWidgetProvider.refreshAll(context)
-                                        }
-                                    },
-                                    onExportJson = {
-                                        scope.launch {
-                                            val file = withContext(Dispatchers.IO) {
-                                                val habits = dao.getAllHabits()
-                                                val logs = dao.getAllLogs()
-                                                val json = BackupSerializer.encodeJson(habits, logs)
-                                                val fileName = "habit_tracker_backup_${HabitStats.dateKey(LocalDate.now())}.json"
-                                                File(context.cacheDir, fileName).apply { writeText(json) }
-                                            }
-                                            shareFile(file, "application/json", "Export Habits JSON")
-                                        }
-                                    },
-                                    onImportBackup = { triggerImportBackup() },
-                                    onOpenDataDetails = {
-                                        dataStatus = null
-                                        stack.push(AppRoute.Data)
-                                    },
-                                    onResetAllData = {
-                                        scope.launch {
-                                            val habits = withContext(Dispatchers.IO) { dao.getAllHabits() }
-                                            for (h in habits) {
-                                                HabitReminderScheduler.cancelHabit(context, h.id)
-                                            }
-                                            withContext(Dispatchers.IO) {
-                                                dao.clearLogs()
-                                                dao.clearHabits()
-                                            }
-                                            cloudMessage = "All local data cleared."
-                                            HabitWidgetProvider.refreshAll(context)
-                                        }
-                                    },
-                                )
-                            }
-                        }
 
                         IrisScaffold(
                             bottomBar = {
                                 IrisBottomNavPill(
                                     items = navItems,
-                                    selectedIndex = visualIndex,
-                                    onSelectedChange = { /* Handled continuously by onDragProgress & onTabTap */ },
-                                    pageOffset = pageOffset,
-                                    onDragProgress = { frac -> pillDragProgress = frac },
-                                    onTabTap = { target ->
-                                        val prev = pagerState.currentPage
-                                        if (target != prev) {
-                                            scope.launch {
-                                                tapPrevPage = prev
-                                                tapAnim.snapTo(0f)
-                                                pagerState.scrollToPage(target)
-                                                tapAnim.animateTo(
-                                                    targetValue = 1f,
-                                                    animationSpec = tween(
-                                                        durationMillis = 200,
-                                                        easing = IrisEasing.Decelerate,
-                                                    ),
-                                                )
-                                                tapPrevPage = null
-                                            }
-                                        }
-                                    },
+                                    selectedIndex = pagerState.currentPage,
+                                    onSelectedChange = { target -> switchTabSequential(target) },
                                 )
                             },
-                            floatingActionButton = if (visualIndex == 1) {
+                            floatingActionButton = if (pagerState.currentPage == 1) {
                                 {
                                     IrisRoundPlusButton(
                                         onClick = {
@@ -604,83 +450,166 @@ private fun HabitTrackerRoot(
                                 null
                             },
                         ) { padding ->
-                            Box(Modifier.fillMaxSize()) {
-                                // Outgoing cross-fade layer during direct pill tap
-                                val outgoingPage = tapPrevPage
-                                if (outgoingPage != null && pillDragProgress == null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                alpha = (1f - tapAnim.value).coerceIn(0f, 1f)
-                                                val s = 1f - 0.02f * tapAnim.value
-                                                scaleX = s
-                                                scaleY = s
-                                            },
-                                    ) {
-                                        RenderTabPage(outgoingPage, padding)
-                                    }
-                                }
-
-                                // Mode (a) 1:1 horizontal swipe with ColorOS spring physics + Mode (c) tap target layer
-                                HorizontalPager(
+                            HorizontalPager(
+                                state = pagerState,
+                                flingBehavior = PagerDefaults.flingBehavior(
                                     state = pagerState,
-                                    userScrollEnabled = pillDragProgress == null,
-                                    flingBehavior = PagerDefaults.flingBehavior(
-                                        state = pagerState,
-                                        snapAnimationSpec = spring(dampingRatio = 0.86f, stiffness = 380f),
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            alpha = when {
-                                                pillDragProgress != null -> 0f
-                                                outgoingPage != null -> tapAnim.value
-                                                else -> 1f
+                                    snapAnimationSpec = spring(dampingRatio = 0.86f, stiffness = 380f),
+                                ),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        alpha = contentAlpha.value
+                                        scaleX = contentScale.value
+                                        scaleY = contentScale.value
+                                    },
+                            ) { page ->
+                                when (page) {
+                                    0 -> SummaryTab(
+                                        habits = todayItems,
+                                        logsByHabit = logsByHabit,
+                                        contentPadding = padding,
+                                    )
+
+                                    1 -> TodayTab(
+                                        userName = settings.userName,
+                                        selectedDate = selectedDate,
+                                        firstDayOfWeek = settings.firstDayOfWeek,
+                                        habits = selectedItems,
+                                        logsByHabit = logsByHabit,
+                                        contentPadding = padding,
+                                        onSelectDate = { selectedDate = it },
+                                        onToggleHabit = { habit ->
+                                            scope.launch {
+                                                val key = HabitStats.dateKey(selectedDate)
+                                                withContext(Dispatchers.IO) {
+                                                    if (habit.completedOnDate) {
+                                                        dao.deleteLog(habit.id, key)
+                                                    } else {
+                                                        dao.insertLog(LogEntity(habit.id, key))
+                                                    }
+                                                }
+                                                HabitWidgetProvider.refreshAll(context)
                                             }
-                                            val s = if (outgoingPage != null) 0.97f + 0.03f * tapAnim.value else 1f
-                                            scaleX = s
-                                            scaleY = s
                                         },
-                                ) { page ->
-                                    RenderTabPage(page, padding)
-                                }
+                                        onEditHabit = { habit ->
+                                            editingHabit = habit
+                                            editorVisible = true
+                                        },
+                                        onMoveHabit = { fromIndex, toIndex ->
+                                            if (fromIndex in selectedItems.indices && toIndex in selectedItems.indices && fromIndex != toIndex) {
+                                                val reordered = selectedItems.toMutableList()
+                                                val moved = reordered.removeAt(fromIndex)
+                                                reordered.add(toIndex, moved)
+                                                val orderedIds = reordered.map { it.id }
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        dao.updateSortOrders(orderedIds)
+                                                    }
+                                                    HabitWidgetProvider.refreshAll(context)
+                                                }
+                                            }
+                                        },
+                                    )
 
-                                // Mode (b) Continuous cross-fade layer while dragging inside IrisBottomNavPill
-                                val dragFrac = pillDragProgress
-                                if (dragFrac != null) {
-                                    val clamped = dragFrac.coerceIn(0f, 2f)
-                                    val floorIdx = floor(clamped).toInt().coerceIn(0, 2)
-                                    val ceilIdx = ceil(clamped).toInt().coerceIn(0, 2)
-                                    val t = clamped - floorIdx
-
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                alpha = 1f - t
-                                                val s = 1f - 0.02f * t
-                                                scaleX = s
-                                                scaleY = s
-                                            },
-                                    ) {
-                                        RenderTabPage(floorIdx, padding)
-                                    }
-
-                                    if (ceilIdx != floorIdx && t > 0.001f) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer {
-                                                    alpha = t
-                                                    val s = 0.98f + 0.02f * t
-                                                    scaleX = s
-                                                    scaleY = s
-                                                },
-                                        ) {
-                                            RenderTabPage(ceilIdx, padding)
-                                        }
-                                    }
+                                    else -> SettingsScreen(
+                                        settings = settings,
+                                        archivedCount = archivedItems.size,
+                                        cloudState = cloudState,
+                                        cloudMessage = cloudMessage,
+                                        contentPadding = padding,
+                                        onOpenAppearance = { stack.push(AppRoute.Appearance) },
+                                        onOpenProfile = { stack.push(AppRoute.Profile) },
+                                        onChangeFirstDayOfWeek = { firstDay ->
+                                            updateSettings(settings.copy(firstDayOfWeek = firstDay))
+                                        },
+                                        onChangeDefaultStartupTab = { tab ->
+                                            updateSettings(settings.copy(defaultStartupTab = tab))
+                                        },
+                                        onOpenArchivedHabits = { stack.push(AppRoute.ArchivedHabits) },
+                                        onToggleGlobalReminder = { enabled ->
+                                            updateSettings(settings.copy(globalReminderEnabled = enabled))
+                                            if (enabled) {
+                                                HabitReminderScheduler.scheduleGlobalReminder(
+                                                    context,
+                                                    settings.globalReminderTime,
+                                                )
+                                            } else {
+                                                HabitReminderScheduler.cancelGlobalReminder(context)
+                                            }
+                                        },
+                                        onChangeGlobalReminderTime = { hhmm ->
+                                            updateSettings(settings.copy(globalReminderTime = hhmm))
+                                            if (settings.globalReminderEnabled) {
+                                                HabitReminderScheduler.scheduleGlobalReminder(context, hhmm)
+                                            }
+                                        },
+                                        onToggleSkipIfCompleted = { skip ->
+                                            updateSettings(settings.copy(skipReminderIfCompleted = skip))
+                                        },
+                                        onToggleCloudSignIn = {
+                                            scope.launch {
+                                                cloudState = cloudRepo.toggleSignIn()
+                                                cloudMessage = null
+                                            }
+                                        },
+                                        onToggleAutoBackup = { enabled ->
+                                            scope.launch {
+                                                cloudState = cloudRepo.setAutoBackup(enabled)
+                                            }
+                                        },
+                                        onChangeBackupFrequency = { freq ->
+                                            scope.launch {
+                                                cloudState = cloudRepo.setFrequency(freq)
+                                            }
+                                        },
+                                        onCloudBackupNow = {
+                                            scope.launch {
+                                                val res = cloudRepo.backupNow(dao)
+                                                cloudState = res.state
+                                                cloudMessage = res.message
+                                            }
+                                        },
+                                        onCloudRestoreFromDrive = {
+                                            scope.launch {
+                                                val res = cloudRepo.restoreFromDrive(dao)
+                                                cloudState = res.state
+                                                cloudMessage = res.message
+                                                HabitWidgetProvider.refreshAll(context)
+                                            }
+                                        },
+                                        onExportJson = {
+                                            scope.launch {
+                                                val file = withContext(Dispatchers.IO) {
+                                                    val habits = dao.getAllHabits()
+                                                    val logs = dao.getAllLogs()
+                                                    val json = BackupSerializer.encodeJson(habits, logs)
+                                                    val fileName = "habit_tracker_backup_${HabitStats.dateKey(LocalDate.now())}.json"
+                                                    File(context.cacheDir, fileName).apply { writeText(json) }
+                                                }
+                                                shareFile(file, "application/json", "Export Habits JSON")
+                                            }
+                                        },
+                                        onImportBackup = { triggerImportBackup() },
+                                        onOpenDataDetails = {
+                                            dataStatus = null
+                                            stack.push(AppRoute.Data)
+                                        },
+                                        onResetAllData = {
+                                            scope.launch {
+                                                val habits = withContext(Dispatchers.IO) { dao.getAllHabits() }
+                                                for (h in habits) {
+                                                    HabitReminderScheduler.cancelHabit(context, h.id)
+                                                }
+                                                withContext(Dispatchers.IO) {
+                                                    dao.clearLogs()
+                                                    dao.clearHabits()
+                                                }
+                                                cloudMessage = "All local data cleared."
+                                                HabitWidgetProvider.refreshAll(context)
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }

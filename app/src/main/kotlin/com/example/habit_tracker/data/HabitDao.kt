@@ -49,6 +49,9 @@ interface HabitDao {
         }
     }
 
+    @Query("SELECT EXISTS(SELECT 1 FROM logs WHERE habit_id = :habitId AND date = :date)")
+    suspend fun isLoggedOnDate(habitId: Int, date: String): Boolean
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertLog(log: LogEntity)
 
